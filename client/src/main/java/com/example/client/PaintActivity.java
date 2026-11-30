@@ -49,6 +49,9 @@ public class PaintActivity extends AppCompatActivity {
         String ip = getIntent().getStringExtra(EXTRA_IP);
         int port = getIntent().getIntExtra(EXTRA_PORT, 0);
 
+        DrawView drawView = findViewById(R.id.drawView);
+        drawView.setMe(name, android.graphics.Color.RED);   // 階段 3 起顏色改由 Server 指定
+
         tvTitle.setText(name + " @ " + ip + ":" + port);
 
         btnLeave.setOnClickListener(v -> {
