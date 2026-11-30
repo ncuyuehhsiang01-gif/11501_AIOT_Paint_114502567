@@ -146,7 +146,7 @@ public class ServerActivity extends AppCompatActivity {
             String id = String.valueOf(nextUserId.getAndIncrement());
 
             synchronized (lock) {
-                int color = PALETTE[nextColorIndex++ % PALETTE.length];
+                int color = pickColor();
                 info = new ClientInfo(client, out, name, ip, id, color);
 
                 // welcome = 你的編號 + 你的顏色 + 目前畫布上所有線條(快照)
@@ -172,7 +172,7 @@ public class ServerActivity extends AppCompatActivity {
             e.printStackTrace();
         } finally {
             if (info != null) {
-                clients.remove(info);
+                removeClient(info);
                 updateTitle();
                 if (!shuttingDown.get()) log("Left: " + info.name);
             }
@@ -205,6 +205,32 @@ public class ServerActivity extends AppCompatActivity {
             String text = msg.toString();
             for (ClientInfo c : clients) {
                 if (c != from) c.out.println(text);
+            }
+        }
+    }
+
+    // 選一個目前沒人用的顏色(有人離開後顏色會釋出重用);8 色都被用才會重複
+    private int pickColor() {
+        for (int c : PALETTE) {
+            boolean used = false;
+            for (ClientInfo ci : clients) if (ci.color == c) used = true;
+            if (!used) return c;
+        }
+        return PALETTE[nextColorIndex++ % PALETTE.length];
+    }
+
+    // 使用者離開:從名單移除、刪掉他畫的所有線,並通知其他人同步刪除
+    private void removeClient(ClientInfo info) {
+        synchronized (lock) {
+            clients.remove(info);
+            if (shuttingDown.get()) return;
+            strokes.values().removeIf(st -> st.owner.equals(info.id));
+            try {
+                String text = new JSONObject()
+                        .put("type", "remove_user_strokes")
+                        .put("owner", info.id).toString();
+                for (ClientInfo c : clients) c.out.println(text);
+            } catch (JSONException ignored) {
             }
         }
     }

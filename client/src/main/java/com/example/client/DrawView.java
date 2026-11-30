@@ -93,6 +93,18 @@ public class DrawView extends View {
         invalidate();
     }
 
+    /** 某位使用者離開:刪掉他畫的所有線 */
+    public void removeOwner(String owner) {
+        for (int i = strokes.size() - 1; i >= 0; i--) {
+            Stroke s = strokes.get(i);
+            if (s.owner.equals(owner)) {
+                strokes.remove(i);
+                byId.remove(s.id);
+            }
+        }
+        invalidate();
+    }
+
     @Override
     protected void onMeasure(int w, int h) {
         super.onMeasure(w, w);

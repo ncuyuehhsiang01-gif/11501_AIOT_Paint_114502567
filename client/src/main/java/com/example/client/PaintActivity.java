@@ -126,6 +126,9 @@ public class PaintActivity extends AppCompatActivity {
                 drawView.setMe(uid, color);
                 log("Welcome! your id=" + uid);
             });
+        } else if ("remove_user_strokes".equals(type)) {
+            String owner = m.getString("owner");
+            runOnUiThread(() -> drawView.removeOwner(owner));
         } else if ("draw".equals(type)) {
             String id = m.getString("id");
             String owner = m.getString("owner");
