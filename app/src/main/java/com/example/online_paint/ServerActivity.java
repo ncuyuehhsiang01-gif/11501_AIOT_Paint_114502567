@@ -20,9 +20,16 @@ import java.net.ServerSocket;
 import java.net.Socket;
 import java.net.SocketException;
 import java.util.Enumeration;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
+
+import org.json.JSONArray;
+import org.json.JSONException;
+import org.json.JSONObject;
 
 /**
  * Server 第二頁(階段 0 骨架)。
@@ -45,18 +52,31 @@ public class ServerActivity extends AppCompatActivity {
     private final List<ClientInfo> clients = new CopyOnWriteArrayList<>();
     private final AtomicBoolean shuttingDown = new AtomicBoolean(false);
 
-    /** 一位連線中的使用者(之後會再加 color、strokes 等欄位) */
+    // Server 是「唯一的真相」:所有線條都存這裡,新加入的人從這裡拿快照
+    private final Object lock = new Object();                         // 保護 strokes 與 clients 的一致性
+    private final Map<String, Stroke> strokes = new LinkedHashMap<>();
+    private final AtomicInteger nextUserId = new AtomicInteger(1);
+    private int nextColorIndex = 0;
+    private static final int[] PALETTE = {
+            0xFFE53935, 0xFF1E88E5, 0xFF43A047, 0xFFFB8C00,
+            0xFF8E24AA, 0xFF00ACC1, 0xFF6D4C41, 0xFFD81B60};
+
+    /** 一位連線中的使用者 */
     private static class ClientInfo {
         final Socket socket;
         final PrintWriter out;
         final String name;
         final String ip;
+        final String id;      // Server 指派的使用者編號,也是線條的 owner
+        final int color;
 
-        ClientInfo(Socket socket, PrintWriter out, String name, String ip) {
+        ClientInfo(Socket socket, PrintWriter out, String name, String ip, String id, int color) {
             this.socket = socket;
             this.out = out;
             this.name = name;
             this.ip = ip;
+            this.id = id;
+            this.color = color;
         }
     }
 
@@ -115,19 +135,40 @@ public class ServerActivity extends AppCompatActivity {
             BufferedReader in = new BufferedReader(new InputStreamReader(client.getInputStream()));
             PrintWriter out = new PrintWriter(client.getOutputStream(), true);
 
-            String name = in.readLine();             // 第一行 = 使用者名稱(階段 2 會改成 JSON join)
-            if (name == null) return;
+            // 第一行必須是 {"type":"join","name":"..."}
+            String first = in.readLine();
+            if (first == null) return;
+            JSONObject join = new JSONObject(first);
+            if (!"join".equals(join.optString("type"))) return;
+            String name = join.optString("name", "?");
 
             String ip = client.getInetAddress().getHostAddress();
-            info = new ClientInfo(client, out, name, ip);
-            clients.add(info);
+            String id = String.valueOf(nextUserId.getAndIncrement());
+
+            synchronized (lock) {
+                int color = PALETTE[nextColorIndex++ % PALETTE.length];
+                info = new ClientInfo(client, out, name, ip, id, color);
+
+                // welcome = 你的編號 + 你的顏色 + 目前畫布上所有線條(快照)
+                JSONObject welcome = new JSONObject();
+                welcome.put("type", "welcome");
+                welcome.put("userId", id);
+                welcome.put("color", color);
+                JSONArray arr = new JSONArray();
+                for (Stroke st : strokes.values()) arr.put(strokeToJson(st));
+                welcome.put("strokes", arr);
+                out.println(welcome.toString());
+
+                clients.add(info);
+            }
             updateTitle();
             log("Joined: " + name + " (" + ip + ")");
 
-            while (in.readLine() != null) {
-                // 階段 0:先不處理內容,只維持連線;階段 2 開始處理畫圖訊息
+            String line;
+            while ((line = in.readLine()) != null) {
+                handleMessage(info, new JSONObject(line));
             }
-        } catch (IOException e) {
+        } catch (IOException | JSONException e) {
             e.printStackTrace();
         } finally {
             if (info != null) {
@@ -137,6 +178,46 @@ public class ServerActivity extends AppCompatActivity {
             }
             closeQuietly(client);
         }
+    }
+
+    // 處理 Client 傳來的訊息(階段 2:只有 draw)
+    private void handleMessage(ClientInfo from, JSONObject msg) throws JSONException {
+        if (!"draw".equals(msg.optString("type"))) return;
+        String sid = msg.getString("id");
+        String phase = msg.getString("phase");
+        float x = (float) msg.getDouble("x");
+        float y = (float) msg.getDouble("y");
+
+        synchronized (lock) {
+            Stroke st;
+            if ("down".equals(phase)) {
+                st = new Stroke(sid, from.id, from.color);
+                strokes.put(sid, st);
+            } else {
+                st = strokes.get(sid);
+                if (st == null) return;
+            }
+            st.points.add(new float[]{x, y});
+
+            // 轉發給「其他人」(畫的人自己已經在本機畫了),補上 owner 與 color
+            msg.put("owner", from.id);
+            msg.put("color", from.color);
+            String text = msg.toString();
+            for (ClientInfo c : clients) {
+                if (c != from) c.out.println(text);
+            }
+        }
+    }
+
+    private static JSONObject strokeToJson(Stroke st) throws JSONException {
+        JSONObject o = new JSONObject();
+        o.put("id", st.id);
+        o.put("owner", st.owner);
+        o.put("color", st.color);
+        JSONArray pts = new JSONArray();
+        for (float[] p : st.points) pts.put(new JSONArray().put(p[0]).put(p[1]));
+        o.put("points", pts);
+        return o;
     }
 
     // 關閉所有 Client 連線,再關 ServerSocket(用旗標避免重複關閉)

@@ -14,6 +14,11 @@ import java.io.InputStreamReader;
 import java.io.PrintWriter;
 import java.net.InetSocketAddress;
 import java.net.Socket;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+
+import org.json.JSONException;
+import org.json.JSONObject;
 
 /**
  * Client 第二頁(階段 0 骨架)。
@@ -29,6 +34,9 @@ public class PaintActivity extends AppCompatActivity {
     private static final int CONNECT_TIMEOUT_MS = 5000;
 
     private TextView tvLog;
+    private DrawView drawView;
+    // 單一執行緒依序送出,既不會卡主執行緒,順序也不會亂
+    private final ExecutorService sender = Executors.newSingleThreadExecutor();
     private ScrollView scrollView;
 
     private volatile Socket socket;
@@ -49,8 +57,19 @@ public class PaintActivity extends AppCompatActivity {
         String ip = getIntent().getStringExtra(EXTRA_IP);
         int port = getIntent().getIntExtra(EXTRA_PORT, 0);
 
-        DrawView drawView = findViewById(R.id.drawView);
-        drawView.setMe(name, android.graphics.Color.RED);   // 階段 3 起顏色改由 Server 指定
+        drawView = findViewById(R.id.drawView);
+        drawView.setListener((id, phase, x, y) -> {
+            try {
+                JSONObject m = new JSONObject();
+                m.put("type", "draw");
+                m.put("id", id);
+                m.put("phase", phase);
+                m.put("x", x);
+                m.put("y", y);
+                send(m);
+            } catch (JSONException ignored) {
+            }
+        });
 
         tvTitle.setText(name + " @ " + ip + ":" + port);
 
@@ -74,19 +93,54 @@ public class PaintActivity extends AppCompatActivity {
                     return;
                 }
                 out = new PrintWriter(s.getOutputStream(), true);
-                out.println(name);                   // 第一行:送出名稱(階段 2 會改成 JSON join)
+                JSONObject join = new JSONObject();
+                join.put("type", "join");
+                join.put("name", name);
+                out.println(join.toString());        // 第一行:join
                 log("Connected");
 
                 BufferedReader in = new BufferedReader(new InputStreamReader(s.getInputStream()));
                 String line;
                 while ((line = in.readLine()) != null) {
-                    log(line);
+                    handleMessage(new JSONObject(line));
                 }
                 if (!leaving) exitWithToast("Server closed the connection");
-            } catch (IOException e) {
+            } catch (IOException | JSONException e) {
                 if (!leaving) exitWithToast("Connection failed: " + e.getMessage());
             }
         }).start();
+    }
+
+    // 處理 Server 傳來的訊息(在背景執行緒讀到,改畫面要切回主執行緒)
+    private void handleMessage(JSONObject m) throws JSONException {
+        String type = m.optString("type");
+        if ("welcome".equals(type)) {
+            String uid = m.getString("userId");
+            int color = m.getInt("color");
+            org.json.JSONArray snap = m.getJSONArray("strokes");
+            runOnUiThread(() -> {
+                try {
+                    drawView.loadSnapshot(snap);
+                } catch (JSONException ignored) {
+                }
+                drawView.setMe(uid, color);
+                log("Welcome! your id=" + uid);
+            });
+        } else if ("draw".equals(type)) {
+            String id = m.getString("id");
+            String owner = m.getString("owner");
+            int color = m.getInt("color");
+            String phase = m.getString("phase");
+            float x = (float) m.getDouble("x");
+            float y = (float) m.getDouble("y");
+            runOnUiThread(() -> drawView.applyRemote(id, owner, color, phase, x, y));
+        }
+    }
+
+    private void send(JSONObject m) {
+        PrintWriter w = out;
+        if (w == null) return;
+        sender.execute(() -> w.println(m.toString()));
     }
 
     private void closeSocket() {
@@ -116,6 +170,7 @@ public class PaintActivity extends AppCompatActivity {
     protected void onDestroy() {
         super.onDestroy();
         leaving = true;
+        sender.shutdown();
         closeSocket();
     }
 }
