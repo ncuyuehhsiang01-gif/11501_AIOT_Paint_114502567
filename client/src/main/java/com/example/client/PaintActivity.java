@@ -35,6 +35,7 @@ public class PaintActivity extends AppCompatActivity {
 
     private TextView tvLog;
     private DrawView drawView;
+    private TextView tvNotice;
     // 單一執行緒依序送出,既不會卡主執行緒,順序也不會亂
     private final ExecutorService sender = Executors.newSingleThreadExecutor();
     private ScrollView scrollView;
@@ -58,18 +59,41 @@ public class PaintActivity extends AppCompatActivity {
         int port = getIntent().getIntExtra(EXTRA_PORT, 0);
 
         drawView = findViewById(R.id.drawView);
-        drawView.setListener((id, phase, x, y) -> {
-            try {
-                JSONObject m = new JSONObject();
-                m.put("type", "draw");
-                m.put("id", id);
-                m.put("phase", phase);
-                m.put("x", x);
-                m.put("y", y);
-                send(m);
-            } catch (JSONException ignored) {
+        tvNotice = findViewById(R.id.tvNotice);
+        drawView.setListener(new DrawView.Listener() {
+            @Override
+            public void onDraw(String id, String phase, float x, float y) {
+                try {
+                    send(new JSONObject().put("type", "draw").put("id", id)
+                            .put("phase", phase).put("x", x).put("y", y));
+                } catch (JSONException ignored) {
+                }
+            }
+
+            @Override
+            public void onErase(String id) {
+                try {
+                    send(new JSONObject().put("type", "erase").put("id", id));
+                } catch (JSONException ignored) {
+                }
             }
         });
+
+        Button btnPen = findViewById(R.id.btnPen);
+        Button btnEraser = findViewById(R.id.btnEraser);
+        btnPen.setEnabled(false);                        // 預設是筆;目前選中的按鈕反灰
+        btnPen.setOnClickListener(v -> {
+            drawView.setEraser(false);
+            btnPen.setEnabled(false);
+            btnEraser.setEnabled(true);
+        });
+        btnEraser.setOnClickListener(v -> {
+            drawView.setEraser(true);
+            btnPen.setEnabled(true);
+            btnEraser.setEnabled(false);
+        });
+        findViewById(R.id.btnUndo).setOnClickListener(v -> sendType("undo"));
+        findViewById(R.id.btnClearMine).setOnClickListener(v -> sendType("clear_mine"));
 
         tvTitle.setText(name + " @ " + ip + ":" + port);
 
@@ -126,6 +150,17 @@ public class PaintActivity extends AppCompatActivity {
                 drawView.setMe(uid, color);
                 log("Welcome! your id=" + uid);
             });
+        } else if ("remove_stroke".equals(type)) {
+            String id = m.getString("id");
+            runOnUiThread(() -> drawView.removeStroke(id));
+        } else if ("notice".equals(type)) {
+            String text = m.getString("text");
+            runOnUiThread(() -> showNotice(text));
+        } else if ("clear_all".equals(type)) {
+            runOnUiThread(() -> drawView.clear());
+        } else if ("kicked".equals(type)) {
+            leaving = true;                      // 之後連線中斷不要再報「Server closed」
+            exitWithToast("You were kicked by the server");
         } else if ("remove_user_strokes".equals(type)) {
             String owner = m.getString("owner");
             runOnUiThread(() -> drawView.removeOwner(owner));
@@ -139,6 +174,23 @@ public class PaintActivity extends AppCompatActivity {
             runOnUiThread(() -> drawView.applyRemote(id, owner, color, phase, x, y));
         }
     }
+
+    private void sendType(String type) {
+        try {
+            send(new JSONObject().put("type", type));
+        } catch (JSONException ignored) {
+        }
+    }
+
+    // 通知欄:顯示最新訊息,4 秒後自動隱藏
+    private void showNotice(String text) {
+        tvNotice.setText(text);
+        tvNotice.setVisibility(android.view.View.VISIBLE);
+        tvNotice.removeCallbacks(hideNotice);
+        tvNotice.postDelayed(hideNotice, 4000);
+    }
+
+    private final Runnable hideNotice = () -> tvNotice.setVisibility(android.view.View.INVISIBLE);
 
     private void send(JSONObject m) {
         PrintWriter w = out;

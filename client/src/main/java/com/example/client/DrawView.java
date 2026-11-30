@@ -27,6 +27,7 @@ public class DrawView extends View {
     /** 手指事件 -> 通知外面(PaintActivity 會把它轉成 JSON 送給 Server) */
     public interface Listener {
         void onDraw(String strokeId, String phase, float x, float y);   // phase: down / move / up
+        void onErase(String strokeId);                                   // 橡皮擦碰到某一筆
     }
 
     private final List<Stroke> strokes = new ArrayList<>();
@@ -34,6 +35,7 @@ public class DrawView extends View {
     private Stroke current;
     private Listener listener;
 
+    private boolean eraser = false;         // true = 橡皮擦模式(碰到整筆就刪)
     private boolean ready = false;           // 收到 welcome 之前不能畫
     private String myId = "";
     private int myColor = Color.RED;
@@ -93,6 +95,53 @@ public class DrawView extends View {
         invalidate();
     }
 
+    public void setEraser(boolean on) {
+        eraser = on;
+    }
+
+    /** 依 id 刪掉一筆(Server 通知 remove_stroke 時呼叫) */
+    public void removeStroke(String id) {
+        Stroke s = byId.remove(id);
+        if (s != null) {
+            strokes.remove(s);
+            if (s == current) current = null;
+            invalidate();
+        }
+    }
+
+    // 橡皮擦命中判斷:從最上層的線往下找,點到線段距離小於門檻就算碰到
+    private String hitTest(float x, float y, float w, float h) {
+        float thr = 20f * getResources().getDisplayMetrics().density;
+        for (int i = strokes.size() - 1; i >= 0; i--) {
+            Stroke s = strokes.get(i);
+            for (int j = 0; j < s.points.size(); j++) {
+                float[] a = s.points.get(j);
+                float[] b = (j + 1 < s.points.size()) ? s.points.get(j + 1) : a;
+                if (distToSegment(x * w, y * h, a[0] * w, a[1] * h, b[0] * w, b[1] * h) < thr) {
+                    return s.id;
+                }
+            }
+        }
+        return null;
+    }
+
+    private static float distToSegment(float px, float py, float ax, float ay, float bx, float by) {
+        float dx = bx - ax, dy = by - ay;
+        float len2 = dx * dx + dy * dy;
+        float t = len2 == 0 ? 0 : ((px - ax) * dx + (py - ay) * dy) / len2;
+        t = Math.max(0f, Math.min(1f, t));
+        float cx = ax + t * dx, cy = ay + t * dy;
+        return (float) Math.hypot(px - cx, py - cy);
+    }
+
+    /** 全部清除 */
+    public void clear() {
+        strokes.clear();
+        byId.clear();
+        current = null;
+        invalidate();
+    }
+
     /** 某位使用者離開:刪掉他畫的所有線 */
     public void removeOwner(String owner) {
         for (int i = strokes.size() - 1; i >= 0; i--) {
@@ -116,6 +165,15 @@ public class DrawView extends View {
         float w = getWidth(), h = getHeight();
         float x = Math.max(0f, Math.min(1f, e.getX() / w));
         float y = Math.max(0f, Math.min(1f, e.getY() / h));
+
+        if (eraser) {                        // 橡皮擦模式:只送出「要刪哪一筆」,等 Server 通知後才真的刪
+            if ((e.getAction() == MotionEvent.ACTION_DOWN || e.getAction() == MotionEvent.ACTION_MOVE)
+                    && listener != null) {
+                String hit = hitTest(x, y, w, h);
+                if (hit != null) listener.onErase(hit);
+            }
+            return true;
+        }
 
         switch (e.getAction()) {
             case MotionEvent.ACTION_DOWN:

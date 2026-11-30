@@ -2,7 +2,10 @@ package com.example.online_paint;
 
 import android.os.Bundle;
 import android.util.Log;
+import android.graphics.Color;
+import android.view.View;
 import android.widget.Button;
+import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
 import android.widget.Toast;
@@ -43,6 +46,8 @@ public class ServerActivity extends AppCompatActivity {
 
     private TextView tvTitle, tvLog;
     private ScrollView scrollView;
+    private DrawView drawView;
+    private LinearLayout userList;
 
     private String serverName;
     private volatile String localIp;
@@ -89,6 +94,10 @@ public class ServerActivity extends AppCompatActivity {
         tvLog = findViewById(R.id.tvLog);
         scrollView = findViewById(R.id.scrollView);
         Button btnLeave = findViewById(R.id.btnLeave);
+        Button btnClearAll = findViewById(R.id.btnClearAll);
+        drawView = findViewById(R.id.drawView);       // Server 的畫布只顯示,不能畫(沒有 setMe)
+        userList = findViewById(R.id.userList);
+        btnClearAll.setOnClickListener(v -> clearAll());
 
         serverName = getIntent().getStringExtra(EXTRA_NAME);
         updateTitle();
@@ -160,6 +169,7 @@ public class ServerActivity extends AppCompatActivity {
                 out.println(welcome.toString());
 
                 clients.add(info);
+                for (ClientInfo c : clients) if (c != info) sendNotice(c, name + " joined");
             }
             updateTitle();
             log("Joined: " + name + " (" + ip + ")");
@@ -182,7 +192,32 @@ public class ServerActivity extends AppCompatActivity {
 
     // 處理 Client 傳來的訊息(階段 2:只有 draw)
     private void handleMessage(ClientInfo from, JSONObject msg) throws JSONException {
-        if (!"draw".equals(msg.optString("type"))) return;
+        String type = msg.optString("type");
+        if ("undo".equals(type)) {                           // 撤銷:刪掉這個人最後畫的一筆
+            synchronized (lock) {
+                String last = null;
+                for (Stroke st : strokes.values()) if (st.owner.equals(from.id)) last = st.id;
+                if (last != null) removeStrokeAndBroadcast(last);
+            }
+            return;
+        }
+        if ("erase".equals(type)) {                          // 橡皮擦:刪掉指定的一整筆
+            synchronized (lock) {
+                String id = msg.optString("id");
+                if (strokes.containsKey(id)) removeStrokeAndBroadcast(id);
+            }
+            return;
+        }
+        if ("clear_mine".equals(type)) {                     // 清除自己畫的全部
+            synchronized (lock) {
+                strokes.values().removeIf(st -> st.owner.equals(from.id));
+                broadcastAll(new JSONObject().put("type", "remove_user_strokes")
+                        .put("owner", from.id).toString());
+            }
+            runOnUiThread(() -> drawView.removeOwner(from.id));
+            return;
+        }
+        if (!"draw".equals(type)) return;
         String sid = msg.getString("id");
         String phase = msg.getString("phase");
         float x = (float) msg.getDouble("x");
@@ -206,6 +241,25 @@ public class ServerActivity extends AppCompatActivity {
             for (ClientInfo c : clients) {
                 if (c != from) c.out.println(text);
             }
+            final float fx = x, fy = y;
+            runOnUiThread(() -> drawView.applyRemote(sid, from.id, from.color, phase, fx, fy));
+        }
+    }
+
+    // 刪一筆並通知所有人(包含發起者);呼叫時必須已持有 lock
+    private void removeStrokeAndBroadcast(String id) throws JSONException {
+        strokes.remove(id);
+        broadcastAll(new JSONObject().put("type", "remove_stroke").put("id", id).toString());
+        runOnUiThread(() -> drawView.removeStroke(id));
+    }
+
+    // 送通知欄訊息;target 為 null = 全部人,否則只給那一位(呼叫時需在背景執行緒)
+    private void sendNotice(ClientInfo target, String text) {
+        try {
+            String m = new JSONObject().put("type", "notice").put("text", text).toString();
+            if (target != null) target.out.println(m);
+            else broadcastAll(m);
+        } catch (JSONException ignored) {
         }
     }
 
@@ -225,11 +279,13 @@ public class ServerActivity extends AppCompatActivity {
             clients.remove(info);
             if (shuttingDown.get()) return;
             strokes.values().removeIf(st -> st.owner.equals(info.id));
+            runOnUiThread(() -> drawView.removeOwner(info.id));
             try {
                 String text = new JSONObject()
                         .put("type", "remove_user_strokes")
                         .put("owner", info.id).toString();
                 for (ClientInfo c : clients) c.out.println(text);
+                sendNotice(null, info.name + " left");
             } catch (JSONException ignored) {
             }
         }
@@ -267,9 +323,87 @@ public class ServerActivity extends AppCompatActivity {
     }
 
     private void updateTitle() {
+        refreshUserList();
         runOnUiThread(() -> tvTitle.setText(serverName + " | "
                 + (localIp == null ? "..." : localIp) + ":" + PORT
                 + " | online: " + clients.size()));
+    }
+
+    // ---- Server 的管理功能 ----
+
+    // 重建使用者列表:色塊 + 名稱/IP + [Clear] [Kick]
+    private void refreshUserList() {
+        runOnUiThread(() -> {
+            userList.removeAllViews();
+            for (ClientInfo c : clients) {
+                LinearLayout row = new LinearLayout(this);
+                row.setOrientation(LinearLayout.HORIZONTAL);
+                row.setGravity(android.view.Gravity.CENTER_VERTICAL);
+
+                View dot = new View(this);
+                dot.setBackgroundColor(c.color);
+                int size = (int) (16 * getResources().getDisplayMetrics().density);
+                LinearLayout.LayoutParams dp = new LinearLayout.LayoutParams(size, size);
+                dp.setMargins(0, 0, size / 2, 0);
+                row.addView(dot, dp);
+
+                TextView tv = new TextView(this);
+                tv.setText(c.name + "  (" + c.ip + ")");
+                tv.setTextSize(14);
+                row.addView(tv, new LinearLayout.LayoutParams(0,
+                        LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+
+                Button clear = new Button(this);
+                clear.setText("Clear");
+                clear.setOnClickListener(v -> clearUser(c));
+                row.addView(clear);
+
+                Button kick = new Button(this);
+                kick.setText("Kick");
+                kick.setOnClickListener(v -> kick(c));
+                row.addView(kick);
+
+                userList.addView(row);
+            }
+        });
+    }
+
+    // 清除某人畫的線(通知所有人,包含他自己)
+    private void clearUser(ClientInfo target) {
+        new Thread(() -> {
+            synchronized (lock) {
+                strokes.values().removeIf(st -> st.owner.equals(target.id));
+                broadcastAll("{\"type\":\"remove_user_strokes\",\"owner\":\"" + target.id + "\"}");
+            }
+            sendNotice(target, "Server cleared your strokes");
+            runOnUiThread(() -> drawView.removeOwner(target.id));
+            log("Cleared strokes of " + target.name);
+        }).start();
+    }
+
+    // 踢出:先送 kicked 再關連線;之後 handleClient 的 finally 會把他的線清掉
+    private void kick(ClientInfo target) {
+        new Thread(() -> {
+            target.out.println("{\"type\":\"kicked\"}");
+            closeQuietly(target.socket);
+            log("Kicked: " + target.name);
+        }).start();
+    }
+
+    private void clearAll() {
+        new Thread(() -> {
+            synchronized (lock) {
+                strokes.clear();
+                broadcastAll("{\"type\":\"clear_all\"}");
+            }
+            sendNotice(null, "Server cleared the canvas");
+            runOnUiThread(() -> drawView.clear());
+            log("Cleared all");
+        }).start();
+    }
+
+    private void broadcastAll(String text) {
+        for (ClientInfo c : clients) c.out.println(text);
     }
 
     private void log(String text) {
