@@ -114,6 +114,7 @@ public class DrawView extends View {
         float thr = 20f * getResources().getDisplayMetrics().density;
         for (int i = strokes.size() - 1; i >= 0; i--) {
             Stroke s = strokes.get(i);
+            if (!s.owner.equals(myId)) continue;      // 只能擦自己的筆跡
             for (int j = 0; j < s.points.size(); j++) {
                 float[] a = s.points.get(j);
                 float[] b = (j + 1 < s.points.size()) ? s.points.get(j + 1) : a;

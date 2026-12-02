@@ -14,7 +14,7 @@ Android Socket 多人即時畫布(IOT & Social Robot 課程加分題)。
 ## 功能
 **Client**
 - 畫圖(顏色由 Server 指派,每位使用者不同)
-- Eraser:碰到線即刪除整筆
+- Eraser:碰到「自己的」線即刪除整筆(不能擦別人的)
 - Undo:刪除自己最後畫的一筆
 - Clear:清除自己畫的全部
 - 通知欄:有人加入/離開、Server 清除畫布
@@ -38,7 +38,7 @@ Android Socket 多人即時畫布(IOT & Social Robot 課程加分題)。
 | C→S | `erase` | id |
 | S→C | `welcome` | userId, color, strokes(快照) |
 | S→C | `draw` | 同上 + owner, color(轉發給其他人) |
-| S→C | `remove_stroke` | id |
+| S→C | `remove_stroke` | id(Erase 僅限 owner 本人) |
 | S→C | `remove_user_strokes` | owner |
 | S→C | `clear_all` | — |
 | S→C | `notice` | text |
@@ -61,6 +61,7 @@ Server 為唯一真相:Undo/Erase/Clear 都由 Server 決定後廣播(含發起�
 ## 版本紀錄
 | 版本 | 內容 |
 |---|---|
+| v0.6 | 橡皮擦只能擦除自己的筆跡(Client 命中判斷與 Server 驗證都限制 owner) |
 | v0.5 | Server 管理(Clear / Kick / Clear all);Client 工具(Undo / Eraser / Clear)、通知欄 |
 | v0.3 | 多人顏色、加入快照、離開自動清除線條 |
 | v0.2 | JSON 通訊協議、Server 保存線條、多 Client 同步 |

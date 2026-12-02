@@ -204,7 +204,10 @@ public class ServerActivity extends AppCompatActivity {
         if ("erase".equals(type)) {                          // 橡皮擦:刪掉指定的一整筆
             synchronized (lock) {
                 String id = msg.optString("id");
-                if (strokes.containsKey(id)) removeStrokeAndBroadcast(id);
+                Stroke target = strokes.get(id);
+                if (target != null && target.owner.equals(from.id)) {   // 只能擦自己的筆跡
+                    removeStrokeAndBroadcast(id);
+                }
             }
             return;
         }
